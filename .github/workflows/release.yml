@@ -1,0 +1,56 @@
+name: Release
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
+  windows-release:
+    name: Publish Windows x64 release
+    needs: verify
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - name: Verify tag
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -notmatch '^v\d+\.\d+\.\d+$') { throw 'Expected a semantic version tag.' }
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'Release tag must be on main.' }
+      - run: python -m pip install -r requirements.txt -r requirements-build.txt
+      - name: Build and archive the application
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name Qwen3-TTS-Agent-UI --collect-data _sounddevice_data desktop.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bundle = 'dist/Qwen3-TTS-Agent-UI'
+          foreach ($file in @('Qwen3-TTS-Agent-UI.exe', '_internal/_sounddevice_data/portaudio-binaries/libportaudio64bit.dll', '_internal/_tcl_data/init.tcl')) {
+            if (!(Test-Path -LiteralPath (Join-Path $bundle $file))) { throw "Missing bundle file: $file" }
+          }
+          Copy-Item README.md $bundle
+          $asset = "Qwen3-TTS-Agent-UI-$env:GITHUB_REF_NAME-windows-x64.zip"
+          Compress-Archive -Path $bundle -DestinationPath $asset
+          $hash = (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $asset" | Set-Content -LiteralPath "$asset.sha256" -Encoding ascii
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $asset = "Qwen3-TTS-Agent-UI-$env:GITHUB_REF_NAME-windows-x64.zip"
+          gh release create $env:GITHUB_REF_NAME $asset "$asset.sha256" --verify-tag --generate-notes
